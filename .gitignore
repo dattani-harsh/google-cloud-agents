@@ -1,0 +1,5 @@
+PROGRESS.md
+lesson-*/
+.venv/
+__pycache__/
+.env

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Tea shop voice assistant</title>
+<h1>Tea shop voice assistant</h1>
+<button id="go">Start talking</button>
+<p id="status" role="status">Your microphone is off.</p>
+<ul id="log"></ul>
+<script>
+const go = document.getElementById("go"), log = document.getElementById("log");
+const status = (t) => document.getElementById("status").textContent = t;
+let stop = null;
+go.onclick = async () => {
+  if (stop) return stop("Your microphone is off.");
+  const mic = new AudioContext({ sampleRate: 16000 }), out = new AudioContext({ sampleRate: 24000 });
+  let stream, ws, playing = [], next = 0;
+  stop = (why) => {
+    stop = null; go.textContent = "Start talking"; status(why);
+    stream?.getTracks().forEach((t) => t.stop()); ws?.close(); mic.close(); out.close();
+  };
+  go.textContent = "Stop";
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, channelCount: 1 } });
+    await mic.audioWorklet.addModule("/static/mic.js");
+  } catch (e) { return stop?.("Could not use the microphone: " + e.message); }
+  if (!stop) return stream.getTracks().forEach((t) => t.stop());
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/talk`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    const node = new AudioWorkletNode(mic, "mic");
+    node.port.onmessage = (e) => ws.readyState === 1 && ws.send(e.data);
+    mic.createMediaStreamSource(stream).connect(node);
+    status("Listening. Ask what tea costs.");
+  };
+  ws.onclose = () => stop?.("The conversation ended.");
+  ws.onmessage = (e) => {
+    if (typeof e.data === "string") {
+      const m = JSON.parse(e.data);
+      if (m.type === "interrupted") { playing.forEach((p) => p.stop()); playing = []; next = 0; }
+      if (m.type === "text") {
+        let li = log.lastElementChild;
+        if (li?.dataset.who !== m.who) { li = log.appendChild(document.createElement("li")); li.dataset.who = m.who; li.textContent = m.who + ": "; }
+        li.textContent += m.text;
+      }
+      return;
+    }
+    const pcm = new Int16Array(e.data), buf = out.createBuffer(1, pcm.length, 24000);
+    buf.getChannelData(0).set(Float32Array.from(pcm, (v) => v / 32768));
+    const src = out.createBufferSource(); src.buffer = buf; src.connect(out.destination);
+    next = Math.max(next, out.currentTime); src.start(next); next += buf.duration;
+    playing.push(src); src.onended = () => playing = playing.filter((p) => p !== src);
+  };
+};
+</script>
+</html>
